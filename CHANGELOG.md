@@ -10,6 +10,15 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.3.0](https://github.com/beam-bots/bb_sensor_ina219/compare/v0.2.4...v0.3.0) (2026-12-02)
+
+
+
+
+### Improvements:
+
+* apply `bus`, `address` and `calibration` parameter changes at runtime (#124) by James Harton
+
 ## [v0.2.4](https://github.com/beam-bots/bb_sensor_ina219/compare/v0.2.3...v0.2.4) (2026-08-03)
 
 
