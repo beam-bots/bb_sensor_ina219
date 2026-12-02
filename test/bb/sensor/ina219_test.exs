@@ -272,18 +272,103 @@ defmodule BB.Sensor.INA219Test do
   end
 
   describe "handle_options/2" do
-    test "rebuilds the loop at the new publish rate" do
+    setup do
+      i2c_conn = %Wafer.Driver.Circuits.I2C{bus: "i2c-1", address: 0x40, conn: :fake_bus}
+
       state = %{
         bb: default_bb_context(),
-        ina: fake_ina(),
-        loop: BB.Loop.new(default_bb_context(), clock: {:rate, ~u(1 hertz)})
+        ina: %{fake_ina() | conn: i2c_conn},
+        loop: BB.Loop.new(default_bb_context(), clock: :external),
+        opts: Map.new(default_opts())
       }
 
+      {:ok, state: state}
+    end
+
+    test "keeps the device and loop when nothing has changed", %{state: state} do
+      reject(Circuits.I2C, :close, 1)
+      reject(Wafer.Driver.Circuits.I2C, :acquire, 1)
+      reject(INA219, :acquire, 1)
+
+      assert {:ok, ^state} = Sensor.handle_options(default_opts(), state)
+    end
+
+    test "reopens the device at a new address", %{state: state} do
+      stub_acquire_success()
+      test_pid = self()
+
+      expect(Circuits.I2C, :close, fn bus ->
+        send(test_pid, {:closed, bus})
+        :ok
+      end)
+
+      expect(Wafer.Driver.Circuits.I2C, :acquire, fn opts ->
+        send(test_pid, {:wafer_opts, opts})
+        {:ok, fake_conn()}
+      end)
+
+      assert {:ok, new_state} = Sensor.handle_options(default_opts(address: 0x41), state)
+      assert_received {:closed, :fake_bus}
+      assert_received {:wafer_opts, opts}
+      assert opts[:address] == 0x41
+      assert new_state.ina == fake_ina()
+    end
+
+    test "reopens the device on a new bus", %{state: state} do
+      stub_acquire_success()
+      stub(Circuits.I2C, :close, fn _bus -> :ok end)
+      test_pid = self()
+
+      expect(Wafer.Driver.Circuits.I2C, :acquire, fn opts ->
+        send(test_pid, {:wafer_opts, opts})
+        {:ok, fake_conn()}
+      end)
+
+      assert {:ok, _state} = Sensor.handle_options(default_opts(bus: "i2c-2"), state)
+      assert_received {:wafer_opts, opts}
+      assert opts[:bus_name] == "i2c-2"
+    end
+
+    test "stops when the new device can't be opened", %{state: state} do
+      stub(Circuits.I2C, :close, fn _bus -> :ok end)
+      stub(Wafer.Driver.Circuits.I2C, :acquire, fn _opts -> {:error, :no_such_bus} end)
+
+      assert {:stop, :no_such_bus} = Sensor.handle_options(default_opts(bus: "i2c-2"), state)
+    end
+
+    test "recalibrates over the existing connection on a new calibration", %{state: state} do
+      reject(Circuits.I2C, :close, 1)
+      reject(Wafer.Driver.Circuits.I2C, :acquire, 1)
+      test_pid = self()
+
+      expect(INA219, :calibrate_16V_400mA, fn ina ->
+        send(test_pid, {:calibrated, ina})
+        {:ok, ina}
+      end)
+
       assert {:ok, new_state} =
-               Sensor.handle_options([publish_rate: ~u(50 hertz)], state)
+               Sensor.handle_options(default_opts(calibration: :calibrate_16V_400mA), state)
+
+      assert_received {:calibrated, ina}
+      assert ina.conn == state.ina.conn
+      assert {ina.current_divisor, ina.power_divisor} == {20, 1}
+      assert new_state.ina == ina
+    end
+
+    test "stops when the new calibration can't be written", %{state: state} do
+      expect(INA219, :calibrate_16V_400mA, fn _ina -> {:error, :nack} end)
+
+      assert {:stop, :nack} =
+               Sensor.handle_options(default_opts(calibration: :calibrate_16V_400mA), state)
+    end
+
+    test "rebuilds the loop at a new publish rate", %{state: state} do
+      assert {:ok, new_state} =
+               Sensor.handle_options(default_opts(publish_rate: ~u(50 hertz)), state)
 
       assert new_state.loop.period_ns == 20_000_000
       assert new_state.ina == state.ina
+      BB.Loop.cancel(new_state.loop)
     end
   end
 end

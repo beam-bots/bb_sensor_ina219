@@ -64,3 +64,18 @@ Calibration presets (all assume a 0.1Ω shunt — Adafruit breakout):
 - `:calibrate_32V_2A` — 32V bus range, ±2A current range
 - `:calibrate_32V_1A` — 32V bus range, ±1A current range
 - `:calibrate_16V_400mA` — 16V bus range, ±400mA current range
+
+## Runtime parameters
+
+Any option can be bound to a parameter, and `BB.Parameter.set/3` takes effect
+without restarting the sensor. The installer binds `bus` and `address` to a
+`[:config, :ina219]` parameter group.
+
+- A new `bus` or `address` releases the INA219 and opens and calibrates the
+  new one; readings from the next tick on come from the new device.
+- A new `calibration` rewrites the chip's registers over the existing
+  connection; readings from the next tick on use the new scaling.
+- A new `publish_rate` retimes the poll loop.
+
+If the new device can't be opened or calibrated, the sensor stops and its
+supervisor restarts it with the parameter's current value.

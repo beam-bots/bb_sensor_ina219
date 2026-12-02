@@ -37,8 +37,12 @@ A single module, `BB.Sensor.INA219` (`lib/bb/sensor/ina219.ex`), implementing th
 - `handle_info(:tick, state)` reads bus voltage, current, power, and shunt
   voltage from the INA219, builds a `BB.Message.Sensor.PowerState`, publishes
   it on `[:sensor | path]`, and reschedules the next tick.
-- `handle_options/2` recomputes the publish interval when `publish_rate` is
-  bound to a runtime parameter.
+- `handle_options/2` applies runtime parameter changes: a new `bus` or
+  `address` releases the device and opens the new one, a new `calibration`
+  re-runs the calibration helper over the existing connection, and a new
+  `publish_rate` retimes the loop. A failure to open or calibrate stops the
+  sensor. There is no `terminate/2`: the I2C bus handle is a NIF resource
+  that closes when the process exits, and closing it twice is harmless.
 
 There is intentionally no separate controller process. The INA219 is a
 single-stream sensor with one consumer — splitting controller and sensor
