@@ -34,6 +34,26 @@ defmodule BB.Sensor.INA219 do
     Each preset implies a fixed `current_divisor` and `power_divisor`.
   - `publish_rate` — How often to read + publish (default `~u(1 hertz)`).
 
+  ## Runtime Parameters
+
+  Any option can be bound to a parameter (the installer binds `bus` and
+  `address` to the `[:config, :ina219]` group), and a change takes effect
+  without restarting the sensor:
+
+  - `bus` or `address` — the sensor releases the INA219 and opens and
+    calibrates the new one. Readings published from the next tick on come from
+    the new device.
+  - `calibration` — the sensor rewrites the chip's calibration and
+    configuration registers over its existing connection. Readings from the
+    next tick on are scaled by the new preset.
+  - `publish_rate` — the poll loop is retimed, with its first tick one new
+    period after the change.
+
+  If the new device can't be opened, or the new calibration can't be written,
+  the sensor stops. Its supervisor restarts it with the parameter's current
+  value, so a bad bus or address keeps failing until the restart intensity
+  limit is reached or the parameter is set back.
+
   ## Published Messages
 
   `BB.Message.Sensor.PowerState` published to `[:sensor | path]` where `path`
@@ -88,26 +108,20 @@ defmodule BB.Sensor.INA219 do
   @impl BB.Sensor
   def init(opts) do
     opts = Map.new(opts)
-    {current_divisor, power_divisor} = divisors_for(opts.calibration)
 
-    with {:ok, conn} <-
-           CircuitsI2C.acquire(bus_name: opts.bus, address: opts.address),
-         {:ok, ina} <-
-           INA219.acquire(
-             conn: conn,
-             current_divisor: current_divisor,
-             power_divisor: power_divisor
-           ),
-         {:ok, ina} <- apply(INA219, opts.calibration, [ina]) do
-      state = %{
-        bb: opts.bb,
-        ina: ina,
-        loop: BB.Loop.arm(BB.Loop.new(opts.bb, clock: {:rate, opts.publish_rate}))
-      }
+    case open_device(opts) do
+      {:ok, ina} ->
+        state = %{
+          bb: opts.bb,
+          ina: ina,
+          loop: BB.Loop.arm(BB.Loop.new(opts.bb, clock: {:rate, opts.publish_rate})),
+          opts: opts
+        }
 
-      {:ok, state}
-    else
-      {:error, reason} -> {:stop, reason}
+        {:ok, state}
+
+      {:error, reason} ->
+        {:stop, reason}
     end
   end
 
@@ -121,17 +135,73 @@ defmodule BB.Sensor.INA219 do
     {:noreply, %{state | loop: loop}}
   end
 
+  @doc """
+  Apply changed options to the running sensor.
+
+  A new `bus` or `address` releases the INA219 and opens the new one; a new
+  `calibration` rewrites the chip's calibration and configuration registers
+  over the existing connection. Either way the sensor stops if the chip can't
+  be opened or configured. A new `publish_rate` retimes the poll loop.
+  """
   @impl BB.Sensor
   def handle_options(new_opts, state) do
     new_opts = Map.new(new_opts)
 
-    loop =
-      state.loop
-      |> BB.Loop.cancel()
-      |> then(&BB.Loop.new(&1.bb, clock: {:rate, new_opts.publish_rate}))
-      |> BB.Loop.arm()
+    case reconfigure_device(state.ina, state.opts, new_opts) do
+      {:ok, ina} ->
+        loop = retime_loop(state.loop, state.opts, new_opts)
+        {:ok, %{state | ina: ina, loop: loop, opts: new_opts}}
 
-    {:ok, %{state | loop: loop}}
+      {:error, reason} ->
+        {:stop, reason}
+    end
+  end
+
+  defp reconfigure_device(
+         ina,
+         %{bus: bus, address: address, calibration: calibration},
+         %{bus: bus, address: address, calibration: calibration}
+       ),
+       do: {:ok, ina}
+
+  defp reconfigure_device(
+         ina,
+         %{bus: bus, address: address},
+         %{bus: bus, address: address} = opts
+       ),
+       do: calibrate(ina.conn, opts.calibration)
+
+  defp reconfigure_device(ina, _old_opts, new_opts) do
+    Wafer.Release.release(ina)
+    open_device(new_opts)
+  end
+
+  defp open_device(opts) do
+    with {:ok, conn} <- CircuitsI2C.acquire(bus_name: opts.bus, address: opts.address) do
+      calibrate(conn, opts.calibration)
+    end
+  end
+
+  defp calibrate(conn, calibration) do
+    {current_divisor, power_divisor} = divisors_for(calibration)
+
+    with {:ok, ina} <-
+           INA219.acquire(
+             conn: conn,
+             current_divisor: current_divisor,
+             power_divisor: power_divisor
+           ) do
+      apply(INA219, calibration, [ina])
+    end
+  end
+
+  defp retime_loop(loop, %{publish_rate: rate}, %{publish_rate: rate}), do: loop
+
+  defp retime_loop(loop, _old_opts, new_opts) do
+    loop
+    |> BB.Loop.cancel()
+    |> then(&BB.Loop.new(&1.bb, clock: {:rate, new_opts.publish_rate}))
+    |> BB.Loop.arm()
   end
 
   defp read(ina) do
